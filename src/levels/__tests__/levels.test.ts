@@ -41,6 +41,20 @@ describe('BotLab: 32 Levels & Engines Verification', () => {
     const infC = runC('int main() { while (1) {} return 0; }', []);
     expect(infC.success).toBe(false);
     expect(infC.error).toContain('Batas langkah eksekusi C');
+
+    const cFeatures = runC(
+      `int kuadrat(int x);
+       int main() {
+         const int a = 3, b = 4;
+         int res = (a < b) ? kuadrat(b) : a;
+         printf("%d", res);
+         return 0;
+       }
+       int kuadrat(int x) { return x * x; }`,
+      []
+    );
+    expect(cFeatures.success, cFeatures.error).toBe(true);
+    expect(cFeatures.logs).toEqual(['16']);
   });
 
   it('passes all 8 SQL level solutions against sql.js', async () => {

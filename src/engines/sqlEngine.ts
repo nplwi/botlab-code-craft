@@ -7,12 +7,7 @@ async function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlPromise) {
     sqlPromise = initSqlJs({
       locateFile: (file) => `./${file}`,
-    }).catch(() =>
-      // Fallback to CDN if local wasm isn't found (e.g. in test env)
-      initSqlJs({
-        locateFile: (file) => `https://sql.js.org/dist/${file}`,
-      })
-    );
+    });
   }
   return sqlPromise;
 }

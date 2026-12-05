@@ -28,6 +28,11 @@ const KEYWORDS = new Set([
   'double',
   'char',
   'void',
+  'const',
+  'unsigned',
+  'signed',
+  'long',
+  'short',
   'if',
   'else',
   'for',
@@ -161,7 +166,7 @@ function tokenize(src: string): Token[] {
       continue;
     }
     // Punctuation
-    if ('(){}[];,.:'.includes(ch)) {
+    if ('(){}[];,.:?'.includes(ch)) {
       tokens.push({ type: 'punct', value: ch, line });
       i++;
       continue;
@@ -182,11 +187,13 @@ type Expr =
   | { kind: 'call'; name: string; args: Expr[] }
   | { kind: 'unary'; op: string; expr: Expr; prefix: boolean }
   | { kind: 'binary'; op: string; left: Expr; right: Expr }
+  | { kind: 'ternary'; cond: Expr; thenExpr: Expr; elseExpr: Expr }
   | { kind: 'assign'; op: string; target: Expr; value: Expr }
   | { kind: 'initList'; items: Expr[] };
 
 type Stmt =
   | { kind: 'block'; body: Stmt[] }
+  | { kind: 'seq'; body: Stmt[] }
   | { kind: 'varDecl'; varType: string; name: string; dims: Array<Expr | null>; init?: Expr }
   | { kind: 'expr'; expr: Expr }
   | { kind: 'if'; cond: Expr; thenBranch: Stmt; elseBranch?: Stmt }
@@ -233,8 +240,26 @@ class Parser {
     );
   }
 
+  private isQualifier(t: Token): boolean {
+    return t.type === 'keyword' && ['const', 'unsigned', 'signed', 'long', 'short'].includes(t.value);
+  }
+
   private isTypeKeyword(t: Token): boolean {
-    return t.type === 'keyword' && ['int', 'float', 'double', 'char', 'void'].includes(t.value);
+    return (
+      t.type === 'keyword' &&
+      ['int', 'float', 'double', 'char', 'void', 'const', 'unsigned', 'signed', 'long', 'short'].includes(t.value)
+    );
+  }
+
+  private consumeTypeSpec(): string {
+    let base = 'int';
+    while (this.isTypeKeyword(this.peek())) {
+      const tok = this.advance();
+      if (!this.isQualifier(tok)) {
+        base = tok.value;
+      }
+    }
+    return base;
   }
 
   parseProgram(): Stmt[] {
@@ -246,12 +271,15 @@ class Parser {
   }
 
   private parseTopLevelOrStmt(): Stmt {
+    // Check for function declaration or prototype (skipping optional qualifiers)
+    let lookahead = 0;
+    while (this.isQualifier(this.peek(lookahead))) lookahead++;
     if (
-      this.isTypeKeyword(this.peek()) &&
-      this.peek(1).type === 'ident' &&
-      this.peek(2).value === '('
+      this.isTypeKeyword(this.peek(lookahead)) &&
+      this.peek(lookahead + 1).type === 'ident' &&
+      this.peek(lookahead + 2).value === '('
     ) {
-      const returnType = this.advance().value;
+      const returnType = this.consumeTypeSpec();
       const name = this.advance().value;
       this.expect('punct', '(');
       const params: Array<{ type: string; name: string }> = [];
@@ -261,7 +289,7 @@ class Parser {
             this.advance();
             break;
           }
-          const pType = this.advance().value;
+          const pType = this.consumeTypeSpec();
           const pName = this.expect('ident').value;
           if (this.match('punct', '[')) {
             if (this.peek().value !== ']') this.parseExpr();
@@ -270,6 +298,9 @@ class Parser {
           params.push({ type: pType, name: pName });
         } while (this.match('punct', ','));
         this.expect('punct', ')');
+      }
+      if (this.match('punct', ';')) {
+        return { kind: 'seq', body: [] };
       }
       const body = this.parseBlock();
       return { kind: 'funcDecl', returnType, name, params, body };
@@ -366,7 +397,7 @@ class Parser {
   }
 
   private parseVarDecl(): Stmt {
-    const varType = this.advance().value;
+    const varType = this.consumeTypeSpec();
     const decls: Stmt[] = [];
     do {
       const name = this.expect('ident').value;
@@ -386,7 +417,7 @@ class Parser {
       decls.push({ kind: 'varDecl', varType, name, dims, init });
     } while (this.match('punct', ','));
     this.expect('punct', ';');
-    return decls.length === 1 ? decls[0] : { kind: 'block', body: decls };
+    return decls.length === 1 ? decls[0] : { kind: 'seq', body: decls };
   }
 
   private parseInitExpr(): Expr {
@@ -408,7 +439,7 @@ class Parser {
   }
 
   private parseAssign(): Expr {
-    const left = this.parseLogicalOr();
+    const left = this.parseTernary();
     const t = this.peek();
     if (
       t.type === 'op' &&
@@ -419,6 +450,17 @@ class Parser {
       return { kind: 'assign', op, target: left, value: right };
     }
     return left;
+  }
+
+  private parseTernary(): Expr {
+    const cond = this.parseLogicalOr();
+    if (this.match('punct', '?')) {
+      const thenExpr = this.parseExpr();
+      this.expect('punct', ':');
+      const elseExpr = this.parseTernary();
+      return { kind: 'ternary', cond, thenExpr, elseExpr };
+    }
+    return cond;
   }
 
   private parseLogicalOr(): Expr {
@@ -862,6 +904,11 @@ export function runC(
           }
           return 0;
         }
+        case 'ternary': {
+          return Number(evalExpr(expr.cond)) !== 0
+            ? evalExpr(expr.thenExpr)
+            : evalExpr(expr.elseExpr);
+        }
         case 'assign': {
           const rhs = evalExpr(expr.value);
           if (expr.op === '=') {
@@ -894,6 +941,12 @@ export function runC(
         case 'funcDecl':
           funcs.set(stmt.name, stmt);
           return;
+        case 'seq': {
+          for (const s of stmt.body) {
+            execStmt(s);
+          }
+          return;
+        }
         case 'block': {
           scopes.push({ vars: new Map(), types: new Map() });
           try {
@@ -950,7 +1003,10 @@ export function runC(
           scopes.push({ vars: new Map(), types: new Map() });
           try {
             if (stmt.init) {
-              if ('kind' in stmt.init && (stmt.init.kind === 'varDecl' || stmt.init.kind === 'block')) {
+              if (
+                'kind' in stmt.init &&
+                (stmt.init.kind === 'varDecl' || stmt.init.kind === 'block' || stmt.init.kind === 'seq')
+              ) {
                 execStmt(stmt.init as Stmt);
               } else {
                 evalExpr(stmt.init as Expr);
